@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Secret Santa 抽籤</title>
+<style>
+  :root { --bg:#f6f1e7; --card:#fffdf8; --ink:#1f2a24; --muted:#66716a; --red:#b3362d; --green:#1f5c43; --line:#ddd3c0; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.6 system-ui,-apple-system,"PingFang HK","Noto Sans HK",sans-serif; }
+  main { max-width:520px; margin:0 auto; padding:28px 16px 48px; }
+  h1 { margin:0 0 4px; color:var(--green); font-size:1.7rem; }
+  p.sub { margin:0 0 20px; color:var(--muted); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; margin-bottom:14px; }
+  label { display:block; font-weight:600; margin-bottom:6px; }
+  textarea, input { width:100%; font:inherit; padding:10px; border:1px solid var(--line); border-radius:8px; background:#fff; color:var(--ink); margin-bottom:14px; }
+  textarea { min-height:130px; resize:vertical; }
+  button { font:inherit; font-weight:600; border:0; border-radius:8px; padding:11px 16px; background:var(--red); color:#fff; cursor:pointer; }
+  button.alt { background:var(--green); }
+  button.ghost { background:transparent; color:var(--muted); border:1px solid var(--line); }
+  .full { width:100%; }
+  .row { display:flex; gap:8px; align-items:center; justify-content:space-between; padding:10px 0; border-bottom:1px solid var(--line); }
+  .row:last-child { border-bottom:0; }
+  .row span { font-weight:600; overflow-wrap:anywhere; }
+  .row button { padding:7px 12px; flex:none; }
+  .error { color:var(--red); margin:10px 0 0; }
+  .reveal { text-align:center; padding:32px 18px; }
+  .name { font-size:2.2rem; font-weight:800; color:var(--red); margin:8px 0; overflow-wrap:anywhere; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🎁 Secret Santa</h1>
+  <p class="sub" id="sub">打名、抽籤、每人一條秘密 link。</p>
+
+  <section id="setup" class="card">
+    <label for="names">參加者（一行一個名，最少 3 個）</label>
+    <textarea id="names" placeholder="阿明&#10;小美&#10;Jason"></textarea>
+    <label for="excl">唔可以互抽（選填，一行一對，用逗號分開）</label>
+    <textarea id="excl" placeholder="阿明, 小美" style="min-height:70px"></textarea>
+    <label for="note">備註（選填）</label>
+    <input id="note" maxlength="100" placeholder="預算 £20，12月24日交換">
+    <button class="full" id="draw">抽籤</button>
+    <p class="error" id="error" role="alert"></p>
+  </section>
+
+  <section id="results" class="card" hidden>
+    <p>抽好喇！逐條 link send 俾本人。<strong>唔好自己打開人哋條 link</strong>，咁就冇驚喜。</p>
+    <div id="list"></div>
+    <p style="margin-bottom:0"><button class="ghost" id="reset">重新抽（舊 link 作廢唔到，要重新 send）</button></p>
+  </section>
+
+  <section id="reveal" class="card reveal" hidden>
+    <p>Hi <strong id="giver"></strong>！</p>
+    <button id="show">睇下我抽到邊個</button>
+    <div id="answer" hidden>
+      <p>你要送禮物俾</p>
+      <div class="name" id="receiver"></div>
+      <p id="revealNote"></p>
+      <p class="sub">記住保密 🤫</p>
+      <button class="ghost" id="hide">收埋</button>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const STORE = 'secret-santa-links';
+
+function randInt(n) {
+  const limit = Math.floor(0x100000000 / n) * n;
+  const buf = new Uint32Array(1);
+  do { crypto.getRandomValues(buf); } while (buf[0] >= limit);
+  return buf[0] % n;
+}
+
+// Shuffle until nobody draws themselves or an excluded person.
+function draw(names, banned) {
+  for (let attempt = 0; attempt < 20000; attempt++) {
+    const r = names.slice();
+    for (let i = r.length - 1; i > 0; i--) {
+      const j = randInt(i + 1);
+      [r[i], r[j]] = [r[j], r[i]];
+    }
+    if (names.every((g, i) => g !== r[i] && !banned.has(g + '\n' + r[i]))) return r;
+  }
+  return null;
+}
+
+// Obfuscation only: stops people reading names straight off the URL.
+function encode(obj) {
+  const data = new TextEncoder().encode(JSON.stringify(obj));
+  const key = crypto.getRandomValues(new Uint8Array(16));
+  const out = new Uint8Array(16 + data.length);
+  out.set(key);
+  data.forEach((b, i) => out[16 + i] = b ^ key[i % 16]);
+  return btoa(String.fromCharCode(...out)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function decode(token) {
+  const raw = Uint8Array.from(atob(token.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  const data = raw.slice(16).map((b, i) => b ^ raw[i % 16]);
+  return JSON.parse(new TextDecoder().decode(data));
+}
+
+function save(value) {
+  try { value ? localStorage.setItem(STORE, JSON.stringify(value)) : localStorage.removeItem(STORE); } catch {}
+}
+function load() {
+  try { return JSON.parse(localStorage.getItem(STORE)); } catch { return null; }
+}
+
+function showResults(links) {
+  $('setup').hidden = true;
+  $('results').hidden = false;
+  $('list').replaceChildren(...links.map(({ name, url }) => {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const label = document.createElement('span');
+    label.textContent = name;
+    const btn = document.createElement('button');
+    btn.className = 'alt';
+    btn.textContent = navigator.share ? 'Send' : 'Copy link';
+    btn.onclick = async () => {
+      try {
+        if (navigator.share) {
+          await navigator.share({ text: name + '，你嘅 Secret Santa link（唔好俾人睇）', url });
+        } else {
+          await navigator.clipboard.writeText(url);
+        }
+        btn.textContent = '✓ 搞掂';
+      } catch (e) {
+        if (e.name !== 'AbortError') prompt('Copy 呢條 link：', url);
+      }
+    };
+    row.append(label, btn);
+    return row;
+  }));
+}
+
+$('draw').onclick = () => {
+  const lines = id => $(id).value.split('\n').map(s => s.trim()).filter(Boolean);
+  const names = lines('names');
+  const fail = msg => { $('error').textContent = msg; };
+  if (names.length < 3) return fail('最少要 3 個人。');
+  if (new Set(names).size !== names.length) return fail('有重複嘅名，加個姓或者花名分開佢哋。');
+
+  const banned = new Set();
+  for (const line of lines('excl')) {
+    const pair = line.split(/[,，、]/).map(s => s.trim()).filter(Boolean);
+    if (pair.length !== 2 || !pair.every(p => names.includes(p))) {
+      return fail('「' + line + '」要係名單入面嘅兩個名，用逗號分開。');
+    }
+    banned.add(pair[0] + '\n' + pair[1]);
+    banned.add(pair[1] + '\n' + pair[0]);
+  }
+
+  const receivers = draw(names, banned);
+  if (!receivers) return fail('限制太多，抽唔到。刪走一兩對再試。');
+  fail('');
+
+  const base = location.href.split('#')[0];
+  const note = $('note').value.trim();
+  const links = names.map((g, i) => ({ name: g, url: base + '#' + encode({ g, r: receivers[i], n: note }) }));
+  save(links);
+  showResults(links);
+};
+
+$('reset').onclick = () => {
+  if (!confirm('重新抽？之前 send 出去嘅 link 會同新結果唔夾。')) return;
+  save(null);
+  $('results').hidden = true;
+  $('setup').hidden = false;
+};
+
+$('show').onclick = () => { $('answer').hidden = false; $('show').hidden = true; };
+$('hide').onclick = () => { $('answer').hidden = true; $('show').hidden = false; };
+
+function route() {
+  const token = location.hash.slice(1);
+  $('setup').hidden = $('results').hidden = $('reveal').hidden = true;
+  $('answer').hidden = true;
+  $('show').hidden = false;
+  if (token) {
+    try {
+      const { g, r, n } = decode(token);
+      if (typeof g !== 'string' || typeof r !== 'string') throw new Error();
+      $('giver').textContent = g;
+      $('receiver').textContent = r;
+      $('revealNote').textContent = n || '';
+      $('sub').textContent = '呢條 link 係你專屬嘅。';
+      $('reveal').hidden = false;
+      return;
+    } catch {
+      $('error').textContent = '呢條 link 唔完整，叫主辦人再 send 一次。';
+    }
+  }
+  const saved = load();
+  if (saved && !token) showResults(saved);
+  else $('setup').hidden = false;
+}
+window.addEventListener('hashchange', route);
+route();
+</script>
+</body>
+</html>
