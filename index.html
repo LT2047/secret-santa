@@ -27,6 +27,10 @@
   .error { color:var(--red); margin:10px 0 0; }
   .reveal { text-align:center; padding:32px 18px; }
   .name { font-size:2.2rem; font-weight:800; color:var(--red); margin:8px 0; overflow-wrap:anywhere; }
+  .loop { border:1px solid var(--line); border-radius:10px; padding:12px; margin-top:10px; text-align:center; }
+  .node { font-weight:700; background:#fff; border:2px solid var(--green); border-radius:999px; padding:4px 14px; display:inline-block; overflow-wrap:anywhere; max-width:100%; }
+  .node.back { border-style:dashed; color:var(--muted); }
+  .arrow { color:var(--red); font-weight:800; line-height:1.5; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -49,6 +53,8 @@
   <section id="results" class="card" hidden>
     <p>抽好喇！逐條 link send 俾本人。<strong>唔好自己打開人哋條 link</strong>，咁就冇驚喜。</p>
     <div id="list"></div>
+    <p><button class="alt full" id="peek">主持人：睇晒邊個俾邊個</button></p>
+    <div id="chart" hidden></div>
     <p style="margin-bottom:0"><button class="ghost" id="reset">重新抽（舊 link 作廢唔到，要重新 send）</button></p>
   </section>
 
@@ -114,6 +120,10 @@ function load() {
 function showResults(links) {
   $('setup').hidden = true;
   $('results').hidden = false;
+  $('chart').hidden = true;
+  $('chart').replaceChildren();
+  $('peek').textContent = '主持人：睇晒邊個俾邊個';
+  $('peek').onclick = () => toggleChart(links);
   $('list').replaceChildren(...links.map(({ name, url }) => {
     const row = document.createElement('div');
     row.className = 'row';
@@ -137,6 +147,41 @@ function showResults(links) {
     row.append(label, btn);
     return row;
   }));
+}
+
+// Host view: follow each giver to their receiver until the loop closes.
+function toggleChart(links) {
+  const chart = $('chart');
+  if (!chart.hidden) {
+    chart.hidden = true;
+    chart.replaceChildren();
+    $('peek').textContent = '主持人：睇晒邊個俾邊個';
+    return;
+  }
+  if (!confirm('會顯示晒所有結果。如果你都有份抽，就冇驚喜㗎喇。')) return;
+  const next = new Map(links.map(({ url }) => {
+    const { g, r } = decode(url.split('#')[1]);
+    return [g, r];
+  }));
+  const el = (cls, text) => {
+    const d = document.createElement('div');
+    if (cls) d.className = cls;
+    d.textContent = text;
+    return d;
+  };
+  const seen = new Set();
+  for (const start of next.keys()) {
+    if (seen.has(start)) continue;
+    const loop = el('loop', '');
+    for (let name = start; !seen.has(name); name = next.get(name)) {
+      seen.add(name);
+      loop.append(el('', '').appendChild(el('node', name)).parentNode, el('arrow', '↓ 送俾'));
+    }
+    loop.append(el('node back', start));
+    chart.append(loop);
+  }
+  chart.hidden = false;
+  $('peek').textContent = '收埋配對圖';
 }
 
 $('draw').onclick = () => {
